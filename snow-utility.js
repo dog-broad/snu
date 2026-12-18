@@ -1,13 +1,14 @@
 /*!
- * SNU – ServiceNow Analyst Utility v1.4.1
- * Tabs: 📊 My Tickets · ⏱️ SLA · ⚡ Bulk · 🔍 Triage (workload-balanced assignee recommendations + app exclusions)
+ * SNU – ServiceNow Analyst Utility v1.5.0
+ * Tabs: 📊 My Tickets · ⏱️ SLA · ⚡ Bulk · 🔍 Triage (workload-balanced assignee recommendations,
+ *       app/ticket exclusions, 🏖️ away list, incidents handed over in Work in Progress)
  * On ServiceNow → panel. On a SharePoint list page → bridge (reads list, hands it to the panel).
- * Triage only sets "Assigned to" – it never writes work notes.
- * Contains NO instance URLs, group names, app names or data – those are stored in your browser via ⚙️.
+ * Triage never writes work notes.
+ * Contains NO instance URLs, group names, app names, people or data – those are stored in your browser via ⚙️.
  */
 (() => {
   'use strict';
-  const VERSION = '1.4.1';
+  const VERSION = '1.5.0';
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -197,6 +198,10 @@
     const ms = t - Date.now();
     return ms >= 0 ? 'due in ' + fmtDur(ms) : 'overdue ' + fmtDur(ms);
   };
+  const today = () => {
+    const t = new Date();
+    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  };
 
   /* ───────────── Styles ───────────── */
   const CSS = `
@@ -310,9 +315,12 @@
   .lnk{color:#8ab4ff;text-decoration:none}.lnk:hover{text-decoration:underline}
   .sec{margin-top:8px;padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
   .sec>summary{cursor:pointer;font-weight:700;color:#c9cde0;outline:none}
-  #wlList{max-height:190px;overflow:auto;margin-top:4px}
-  .wl{display:grid;grid-template-columns:160px 1fr 56px;gap:8px;align-items:center;padding:3px 0;font-size:12px}
+  #wlList{max-height:220px;overflow:auto;margin-top:4px}
+  .wl{display:grid;grid-template-columns:22px 150px 1fr 56px;gap:8px;align-items:center;padding:3px 0;font-size:12px}
   .wln{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e6e8f2}
+  .wl.away .wln{color:#7d84a3;font-style:italic}
+  .awb{background:transparent;border:0;cursor:pointer;opacity:.25;font-size:13px;padding:0;transition:.15s}
+  .awb:hover{opacity:.7}.awb.on{opacity:1}
   .wlbar{display:flex;height:8px;background:rgba(255,255,255,.07);border-radius:99px;overflow:hidden}
   .wlbar i{display:block;height:100%}
   .wlbar .a{background:#ff8fa3}.wlbar .b{background:#8ab4ff}.wlbar .c{background:#6d5dfc}
@@ -324,7 +332,7 @@
   .reclbl{font-size:11px;color:#8ce99a;font-weight:800;text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px}
   .rec select{flex:1;padding:7px 10px}
   .warn-t{color:#ffc078;font-size:11px;margin-top:4px}
-  .warn-t .btn{margin-left:6px;padding:3px 8px;font-size:11px}
+  .warn-t .btn,.nomatch .btn{margin-left:6px;padding:3px 8px;font-size:11px}
   .exhdr{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:12px 0 4px;
     padding-top:8px;border-top:1px dashed rgba(255,255,255,.08)}
   .skip{display:grid;grid-template-columns:auto auto 1fr;gap:8px;align-items:center;padding:3px 0 3px 10px;font-size:12px}
@@ -412,10 +420,15 @@
           <div class="lbl">SharePoint app list URL</div>
           <input id="cfgSp" placeholder="https://…/Lists/<name>/…">
           <div class="lbl">🙈 Excluded applications – one per line, * = wildcard</div>
-          <textarea id="cfgEx" style="min-height:96px" placeholder="Exact app name&#10;SAP*&#10;*Legacy Portal*"></textarea>
-          <div class="hint">Matched against the SharePoint app name, Business Application, Impacted Applications, CI and Service.
+          <textarea id="cfgEx" style="min-height:96px" placeholder="Exact app name&#10;SAP*&#10;desc:*APS group addition*"></textarea>
+          <div class="hint">Matched against the SharePoint app, Business Application, Impacted Applications, Catalog item, CI, Service and Service offering.
+            Prefix with <b>desc:</b> to match the short description instead, e.g. <b>desc:*APS group addition*</b>.
             Case and punctuation are ignored. Excluded tickets move to the 🙈 Skipped section.</div>
-          <label class="selall" style="margin-top:12px"><input type="checkbox" id="cfgFb"> No app support team? Recommend the least-loaded group member</label>
+          <div class="lbl">🏖️ Away list – one per line: name or email | until YYYY-MM-DD</div>
+          <textarea id="cfgAway" style="min-height:72px" placeholder="jane.doe@example.com | 2026-12-31&#10;John Smith"></textarea>
+          <div class="hint">Away people are never auto-recommended (you can still pick them manually). No date = away until you remove the line.
+            Expired lines are dropped on save. Quicker: click 🏖️ next to a name in Team workload.</div>
+          <label class="selall" style="margin-top:12px"><input type="checkbox" id="cfgFb"> No app support team available? Recommend the least-loaded group member</label>
           <button class="btn primary wide" id="cfgSave">💾 Save settings</button>
         </div>
         <div id="spImport" style="display:none;margin-bottom:10px">
@@ -426,7 +439,7 @@
         <div class="stats" id="trStats"></div>
         <details class="sec" open>
           <summary>👥 Team workload <span class="hint" id="wlSum"></span></summary>
-          <div class="hint" style="margin:6px 0 4px">🟥 INC · 🟦 SCTASK · 🟪 queued in this triage plan</div>
+          <div class="hint" style="margin:6px 0 4px">🟥 INC · 🟦 SCTASK · 🟪 queued in this triage plan · click 🏖️ to mark someone away / back</div>
           <div id="wlList"></div>
         </details>
         <details class="sec">
@@ -475,7 +488,7 @@
   const errBox = (e) => `<div class="empty err">⚠️ ${esc(e.message || e)}</div>`;
   const chip = (n, l, c = '') => `<div class="chip ${c}"><b>${n}</b><small>${esc(l)}</small></div>`;
   const stamp = () => { $('#stamp').textContent = '🕒 Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
-  const gotoTab = (name) => root.querySelector(`[data-tab=${name}]`).click();
+  const gotoTab = (tab) => root.querySelector(`[data-tab=${tab}]`).click();
 
   /* ───────────── Drag / minimize / close ───────────── */
   let drag = null;
@@ -751,7 +764,7 @@
 
   /* ═════════════ 🔍 TRIAGE – who should take each unassigned ticket? ═════════════ */
   const K = { sp: 'snu-sp-url', cache: 'snu-sp-cache', qg: 'snu-tr-groups', wg: 'snu-wl-groups',
-              fb: 'snu-tr-fallback', ex: 'snu-tr-exclude' };
+              fb: 'snu-tr-fallback', ex: 'snu-tr-exclude', away: 'snu-tr-away' };
   const QUEUES = {
     incident: {
       label: 'Incidents', short: 'INC',
@@ -769,6 +782,7 @@
     }
   };
   const lsList = (k) => (localStorage.getItem(k) || '').split(',').map(s => s.replace(/\^/g, '').trim()).filter(Boolean);
+  const lsJson = (k) => { try { const a = JSON.parse(localStorage.getItem(k) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
   const trGroups = () => lsList(K.qg);
   const wlGroups = () => { const w = lsList(K.wg); return w.length ? w : trGroups(); };
   const optOn = (k) => localStorage.getItem(k) !== '0';
@@ -784,31 +798,47 @@
   let LOAD = new Map(), PLANNED = new Map();
   const USERS = new Map(), MEMBERS = new Map(), BYMAIL = new Map(), BYNAME = new Map();
 
-  /* ── 🙈 App exclusions (stored in this browser only) ── */
+  const remember = (id, nm, email) => {
+    if (!id) return;
+    const prev = USERS.get(id) || {};
+    USERS.set(id, { id, name: nm || prev.name || '', email: email || prev.email || '' });
+    if (email) BYMAIL.set(String(email).toLowerCase(), id);
+    if (nm) BYNAME.set(norm(nm), id);
+  };
+  const name = (id) => (USERS.get(id) || {}).name || 'Unknown user';
+  const idOf = (p) => (p.e && BYMAIL.get(String(p.e).toLowerCase())) || (p.n && BYNAME.get(norm(p.n))) || '';
+  const loadOf = (id) => LOAD.get(id) || { inc: 0, sc: 0 };
+  const total = (id) => { const l = loadOf(id); return l.inc + l.sc; };
+
+  /* ── 🙈 Exclusions (stored in this browser only) ──
+     "Some App*" matches app / item / CI / service names · "desc:*text*" matches the short description */
   let EX = [];
-  const exRules = () => { try { const a = JSON.parse(localStorage.getItem(K.ex) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+  const exRules = () => lsJson(K.ex);
   const saveEx = (list) => {
     const seen = new Set(), out = [];
     list.map(s => String(s).trim()).filter(Boolean).forEach(s => { const k = s.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(s); } });
     localStorage.setItem(K.ex, JSON.stringify(out));
   };
-  const ruleRx = (r) => new RegExp('^' + r.split('*').map(p => norm(p)).join('.*') + '$');
-  const compileEx = () => { EX = exRules().filter(r => norm(r.replace(/\*/g, ''))).map(raw => ({ raw, rx: ruleRx(raw) })); };
+  const ruleObj = (raw) => {
+    const isDesc = /^desc:/i.test(raw), pat = isDesc ? raw.slice(5) : raw;
+    return { raw, desc: isDesc, ok: !!norm(pat.replace(/\*/g, '')),
+             rx: new RegExp('^' + pat.split('*').map(p => norm(p)).join('.*') + '$') };
+  };
+  const compileEx = () => { EX = exRules().map(ruleObj).filter(r => r.ok); };
   const appNamesOf = (x) => [
     x.m && x.m.app.name,
     d(x.t.cmdb_ci_business_app),
     ...String(d(x.t.u_impacted_applications) || '').split(','),
+    d(x.t.cat_item),
     d(x.t.cmdb_ci),
-    d(x.t.business_service)
+    d(x.t.business_service),
+    d(x.t.service_offering)
   ].map(norm).filter(Boolean);
-  const excludedBy = (x) => {
-    if (!EX.length) return '';
-    const names = appNamesOf(x);
-    const hit = EX.find(r => names.some(n => r.rx.test(n)));
-    return hit ? hit.raw : '';
-  };
+  const ruleHits = (r, x) => r.desc ? r.rx.test(norm(d(x.t.short_description))) : appNamesOf(x).some(n => r.rx.test(n));
+  const excludedBy = (x) => { const hit = EX.find(r => ruleHits(r, x)); return hit ? hit.raw : ''; };
   const appNameOf = (x) => (x.m && x.m.app.name) || String(d(x.t.cmdb_ci_business_app) || '').trim() ||
-    String(d(x.t.u_impacted_applications) || '').split(',')[0].trim() || '';
+    String(d(x.t.u_impacted_applications) || '').split(',')[0].trim() ||
+    String(d(x.t.cat_item) || '').trim() || String(d(x.t.cmdb_ci) || '').trim() || String(d(x.t.business_service) || '').trim();
   function applyEx() {
     compileEx();
     TR.forEach(x => { x.ex = excludedBy(x); });
@@ -817,16 +847,28 @@
   }
   compileEx();
 
-  const remember = (id, name, email) => {
-    if (!id) return;
-    USERS.set(id, { id, name: name || (USERS.get(id) || {}).name || '', email });
-    if (email) BYMAIL.set(String(email).toLowerCase(), id);
-    if (name) BYNAME.set(norm(name), id);
+  /* ── 🏖️ Away list (stored in this browser only): "name or email | YYYY-MM-DD" ── */
+  let AWAY = new Map();   // sys_id → until ('' = until removed)
+  const awayRules = () => lsJson(K.away);
+  const parseAway = (line) => {
+    const [who = '', until = ''] = String(line).split('|').map(s => s.trim());
+    const isMail = who.includes('@');
+    return { line, who, until, ok: !!who && (!until || /^\d{4}-\d{2}-\d{2}$/.test(until)),
+             active: !until || until >= today(), p: { n: isMail ? '' : who, e: isMail ? who : '' } };
   };
-  const name = (id) => (USERS.get(id) || {}).name || 'Unknown user';
-  const idOf = (p) => (p.e && BYMAIL.get(String(p.e).toLowerCase())) || BYNAME.get(norm(p.n)) || '';
-  const loadOf = (id) => LOAD.get(id) || { inc: 0, sc: 0 };
-  const total = (id) => { const l = loadOf(id); return l.inc + l.sc; };
+  const saveAway = (lines) => localStorage.setItem(K.away, JSON.stringify(
+    lines.map(s => String(s).trim()).filter(Boolean).filter(l => parseAway(l).active)));
+  function compileAway() {
+    AWAY = new Map();
+    const missing = [];
+    awayRules().map(parseAway).filter(a => a.ok && a.active).forEach(a => {
+      const id = idOf(a.p);
+      if (id) AWAY.set(id, a.until); else missing.push(a.who);
+    });
+    return missing;
+  }
+  const isAway = (id) => AWAY.has(id);
+  const awayTxt = (id) => { const u = AWAY.get(id); return u ? `away until ${u}` : 'away'; };
 
   /* ── App catalog cache ── */
   function setApps(apps, ts) {
@@ -863,6 +905,7 @@
     $('#cfgWl').value = lsList(K.wg).join(', ');
     $('#cfgSp').value = spUrl();
     $('#cfgEx').value = exRules().join('\n');
+    $('#cfgAway').value = awayRules().join('\n');
     $('#cfgFb').checked = optOn(K.fb);
     $('#trCfg').style.display = '';
   }
@@ -879,14 +922,18 @@
       } catch (e) { alert('That doesn\'t look like a SharePoint list URL (needs https and /Lists/<name>/) 🤔'); return; }
     } else localStorage.removeItem(K.sp);
     const exLines = $('#cfgEx').value.split(/\r?\n/);
-    if (exLines.some(l => l.trim() && !norm(l.replace(/\*/g, '')))) {
+    if (exLines.some(l => l.trim() && !ruleObj(l.trim()).ok)) {
       alert('An exclusion line made only of * or symbols would hide everything – please remove it 🙈');
       return;
     }
+    const awLines = $('#cfgAway').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const badAw = awLines.find(l => !parseAway(l).ok);
+    if (badAw) { alert(`🏖️ Away line not understood:\n"${badAw}"\n\nUse: name or email | YYYY-MM-DD  (date optional)`); return; }
     const clean = (s) => s.split(',').map(x => x.trim()).filter(Boolean).join(',');
     localStorage.setItem(K.qg, clean($('#cfgGroups').value));
     localStorage.setItem(K.wg, clean($('#cfgWl').value));
     saveEx(exLines);
+    saveAway(awLines);
     localStorage.setItem(K.fb, $('#cfgFb').checked ? '1' : '0');
     $('#trCfg').style.display = 'none';
     loadTriage();
@@ -1021,7 +1068,8 @@
     x.cands = list;
   }
 
-  /* Greedy balance: tickets in priority order; each pick adds +1 to that person's effective load. Excluded tickets are ignored. */
+  /* Greedy balance: tickets in priority order; each pick adds +1 to that person's effective load.
+     Excluded tickets and 🏖️ away people are ignored. */
   function plan() {
     const extra = new Map();
     const eff = (id) => total(id) + (extra.get(id) || 0);
@@ -1029,11 +1077,15 @@
       if (x.done || x.ex) return;
       if (!x.manual) {
         const team = x.cands.filter(c => c.src === 'team' && c.member !== false);
-        const pool = team.length ? team : (optOn(K.fb) ? x.cands.filter(c => c.src === 'group') : []);
+        const here = team.filter(c => !isAway(c.id));
+        x.teamAll = team.length;
+        x.awaySkipped = team.length - here.length;
+        const pool = here.length ? here
+          : (optOn(K.fb) ? x.cands.filter(c => c.src === 'group' && !isAway(c.id)) : []);
         const best = pool.slice().sort((a, b) =>
           (eff(a.id) - eff(b.id)) || (loadOf(a.id).inc - loadOf(b.id).inc) || name(a.id).localeCompare(name(b.id)))[0];
         x.pick = best ? best.id : '';
-        x.basis = !best ? '' : team.length ? 'team' : 'group';
+        x.basis = !best ? '' : here.length ? 'team' : 'group';
         x.poolSize = pool.length;
       }
       x.queued = x.pick ? (extra.get(x.pick) || 0) : 0;
@@ -1048,11 +1100,16 @@
     const l = loadOf(x.pick);
     const load = `${l.inc + l.sc} open (${l.inc} INC · ${l.sc} SCTASK)` +
       (x.queued ? `, +${x.queued} earlier in this triage batch` : '');
-    if (x.manual) return `chosen manually; ${name(x.pick)} currently has ${load}`;
+    if (x.manual) return `chosen manually; ${name(x.pick)} currently has ${load}` +
+      (isAway(x.pick) ? ` – ⚠️ ${awayTxt(x.pick)}` : '');
     const app = x.m ? `"${x.m.app.name}"${x.m.app.clarity ? ` (Clarity ${x.m.app.clarity})` : ''}` : '';
-    return x.basis === 'team'
-      ? `listed in the Application Support Team for ${app}; lowest workload of ${x.poolSize} eligible team member(s) – ${load}`
-      : `no eligible app support team${app ? ` for ${app}` : ''}; lowest workload in ${d(x.t.assignment_group)} – ${load}`;
+    const skipped = x.awaySkipped ? `; skipped ${x.awaySkipped} who ${x.awaySkipped > 1 ? 'are' : 'is'} 🏖️ away` : '';
+    if (x.basis === 'team')
+      return `listed in the Application Support Team for ${app}; lowest workload of ${x.poolSize} available team member(s)${skipped} – ${load}`;
+    const why = x.teamAll && x.awaySkipped === x.teamAll
+      ? `the whole app support team for ${app} is 🏖️ away`
+      : `no eligible app support team${app ? ` for ${app}` : ''}`;
+    return `${why}; lowest workload in ${d(x.t.assignment_group)} – ${load}`;
   }
 
   /* ── Load everything ── */
@@ -1089,8 +1146,11 @@
       String(v(a.t.sys_created_on)).localeCompare(String(v(b.t.sys_created_on))));
     TR.forEach(x => { x.ex = excludedBy(x); });
 
-    try { await resolvePeople(TR.filter(x => !x.ex).flatMap(x => x.m ? (x.m.app.team || []) : [])); }
-    catch (e) { TR_ERR.push('Resolving support team users: ' + e.message); }
+    const awayPeople = awayRules().map(parseAway).filter(a => a.ok && a.active).map(a => a.p);
+    try { await resolvePeople([...TR.filter(x => !x.ex).flatMap(x => x.m ? (x.m.app.team || []) : []), ...awayPeople]); }
+    catch (e) { TR_ERR.push('Resolving users: ' + e.message); }
+    const missing = compileAway();
+    if (missing.length) TR_ERR.push(`🏖️ Away list – not found in ServiceNow: ${missing.join(', ')}`);
 
     TR.forEach(buildCands);
     plan();
@@ -1116,14 +1176,17 @@
     const ids = new Set();
     wlGroups().forEach(g => (MEMBERS.get(g.toLowerCase()) || []).forEach(id => ids.add(id)));
     TR.filter(x => !x.ex).forEach(x => (x.cands || []).filter(c => c.src === 'team').forEach(c => ids.add(c.id)));
-    const rows = [...ids].map(id => ({ id, l: loadOf(id), p: PLANNED.get(id) || 0 }))
-      .sort((a, b) => (a.l.inc + a.l.sc + a.p) - (b.l.inc + b.l.sc + b.p) || name(a.id).localeCompare(name(b.id)));
+    AWAY.forEach((_, id) => ids.add(id));
+    const rows = [...ids].map(id => ({ id, l: loadOf(id), p: PLANNED.get(id) || 0, a: isAway(id) }))
+      .sort((a, b) => (a.a - b.a) || (a.l.inc + a.l.sc + a.p) - (b.l.inc + b.l.sc + b.p) || name(a.id).localeCompare(name(b.id)));
     const max = Math.max(1, ...rows.map(r => r.l.inc + r.l.sc + r.p));
     const pct = (n) => (n / max * 100).toFixed(1) + '%';
-    $('#wlSum').textContent = rows.length ? `· ${rows.length} people` : '';
+    const awayN = rows.filter(r => r.a).length;
+    $('#wlSum').textContent = rows.length ? `· ${rows.length} people${awayN ? ` · 🏖️ ${awayN} away` : ''}` : '';
     $('#wlList').innerHTML = rows.length ? rows.map(r => `
-      <div class="wl" title="${esc(name(r.id))}: ${r.l.inc} INC · ${r.l.sc} SCTASK${r.p ? ` · +${r.p} planned` : ''}">
-        <span class="wln">${esc(name(r.id))}</span>
+      <div class="wl${r.a ? ' away' : ''}" title="${esc(name(r.id))}: ${r.l.inc} INC · ${r.l.sc} SCTASK${r.p ? ` · +${r.p} planned` : ''}${r.a ? ' · ' + esc(awayTxt(r.id)) : ''}">
+        <button class="awb${r.a ? ' on' : ''}" data-away="${esc(r.id)}" title="${r.a ? esc(awayTxt(r.id)) + ' – click to mark back' : 'Mark as away'}">🏖️</button>
+        <span class="wln">${esc(name(r.id))}${r.a && AWAY.get(r.id) ? ` <span class="hint">→ ${esc(AWAY.get(r.id))}</span>` : ''}</span>
         <div class="wlbar"><i class="a" style="width:${pct(r.l.inc)}"></i><i class="b" style="width:${pct(r.l.sc)}"></i><i class="c" style="width:${pct(r.p)}"></i></div>
         <span class="wlc">${r.l.inc + r.l.sc}${r.p ? ` <b>+${r.p}</b>` : ''}</span>
       </div>`).join('') : '<div class="hint">No team members loaded yet.</div>';
@@ -1136,7 +1199,8 @@
     if (x.done) {
       return `<div class="card done"><div class="tline"><a class="num" href="${href}" target="_blank">${num}</a>
         <span class="pill p4">✅ Assigned to ${esc(x.done)}</span></div>
-        <div class="desc">${esc(d(t.short_description))}</div></div>`;
+        <div class="desc">${esc(d(t.short_description))}</div>
+        ${x.warn ? `<div class="warn-t">⚠️ ${esc(x.warn)}</div>` : ''}</div>`;
     }
     const p = v(t.priority), sd = v(t.sla_due), sdT = toDate(sd);
     const pills = [
@@ -1144,13 +1208,13 @@
       ['📦', d(t.cat_item)], ['👥', d(t.assignment_group)]
     ].filter(([, s]) => s).map(([ic, s]) => `<span class="pill">${ic} ${esc(s)}</span>`).join('');
 
-    const byLoad = (a, b) => (total(a.id) - total(b.id)) || name(a.id).localeCompare(name(b.id));
+    const byLoad = (a, b) => (isAway(a.id) - isAway(b.id)) || (total(a.id) - total(b.id)) || name(a.id).localeCompare(name(b.id));
     const team = x.cands.filter(c => c.src === 'team').sort(byLoad);
     const others = x.cands.filter(c => c.src === 'group').sort(byLoad);
     const opt = (c) => {
       const l = loadOf(c.id);
       return `<option value="${esc(c.id)}" ${c.id === x.pick ? 'selected' : ''}>${esc(name(c.id))} — ${l.inc + l.sc} (${l.inc} INC · ${l.sc} SC)` +
-        `${c.member === false ? ' ⚠ not in group' : ''}</option>`;
+        `${isAway(c.id) ? ' 🏖️ ' + esc(awayTxt(c.id)) : ''}${c.member === false ? ' ⚠ not in group' : ''}</option>`;
     };
     const select = `<select class="pick" data-i="${i}">
         <option value="">— choose assignee —</option>
@@ -1167,7 +1231,8 @@
     const warns = [
       x.err ? `❌ ${x.err}` : '',
       x.unresolved && x.unresolved.length ? `⚠️ Not found in ServiceNow: ${x.unresolved.join(', ')}` : '',
-      outside ? `⚠️ ${outside} team member(s) aren't in ${d(t.assignment_group)} – change the group first if you want them.` : ''
+      outside ? `⚠️ ${outside} team member(s) aren't in ${d(t.assignment_group)} – change the group first if you want them.` : '',
+      x.pick && isAway(x.pick) ? `🏖️ ${name(x.pick)} is ${awayTxt(x.pick)}` : ''
     ].filter(Boolean).map(w => `<div class="warn-t">${esc(w)}</div>`).join('') + noTeam;
 
     const appLine = m
@@ -1175,7 +1240,8 @@
            <span class="pill ${m.score >= 85 ? 'p4' : 'p3'}">${m.score >= 85 ? '✔' : '≈'} ${esc(m.why)}</span>
            ${m.app.coverage ? `<span class="pill">${esc(m.app.coverage)}</span>` : ''}
            <span class="hint">· details</span></summary>${appCard(m.app)}</details>`
-      : `<div class="nomatch">🤔 No app match${APPS.length ? '' : ' – sync the app list (🔄) for team-based picks'}</div>`;
+      : `<div class="nomatch">🤔 No app match${APPS.length ? '' : ' – sync the app list (🔄) for team-based picks'}
+           <button class="btn" data-exclude="${i}" title="Skip tickets like this">🚫 Exclude</button></div>`;
 
     return `<div class="card">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
@@ -1198,7 +1264,7 @@
           ${select}
           <button class="btn sm primary" data-assign="${i}" ${x.pick ? '' : 'disabled'}>✅ Assign</button>
           <button class="btn sm" data-take="${i}" title="Assign to me">🙋 Me</button>
-          ${appNm ? `<button class="btn sm" data-exclude="${i}" title="Stop triaging &quot;${esc(appNm)}&quot;">🚫</button>` : ''}
+          <button class="btn sm" data-exclude="${i}" title="Exclude ${appNm ? '&quot;' + esc(appNm) + '&quot;' : 'tickets like this'}">🚫</button>
         </div>
         <div class="hint">${x.pick ? '💡 ' + esc(reason(x)) : 'No recommendation – pick someone manually.'}</div>
         ${warns}
@@ -1212,7 +1278,7 @@
     const groups = new Map();
     rows.forEach(x => { if (!groups.has(x.ex)) groups.set(x.ex, []); groups.get(x.ex).push(x); });
     return `<details class="sec" id="skipSec" style="margin-top:12px" ${SKIP_OPEN ? 'open' : ''}>
-      <summary>🙈 Skipped – excluded apps (${rows.length})</summary>` +
+      <summary>🙈 Skipped – excluded (${rows.length})</summary>` +
       [...groups].map(([rule, list]) => `
         <div class="exhdr">
           <span>🚫 <b>${esc(rule)}</b> <span class="hint">· ${list.length} ticket(s)</span></span>
@@ -1238,7 +1304,8 @@
       chip(cnt('sc_task'), '📦 SC Tasks') +
       chip(hot, '🔥 P1 / P2', hot ? 'red' : 'green') +
       chip(`${rec}/${open.length}`, '👉 Recommended', rec === open.length ? 'green' : 'amber') +
-      (skipped ? chip(skipped, '🙈 Skipped', 'mute') : '');
+      (skipped ? chip(skipped, '🙈 Skipped', 'mute') : '') +
+      (AWAY.size ? chip(AWAY.size, '🏖️ Away', 'mute') : '');
     $('#bdgR').textContent = open.length;
     $('#bdgR').classList.toggle('red', hot > 0);
     $$('#trSeg button').forEach(b => b.classList.toggle('on', b.dataset.f === TR_FILTER));
@@ -1246,7 +1313,7 @@
     $('#trList').innerHTML =
       TR_ERR.map(e => `<div class="hint err" style="margin-bottom:8px">⚠️ ${esc(e)}</div>`).join('') +
       (rows.length ? rows.map(({ x, i }) => trCard(x, i)).join('')
-        : `<div class="empty">🎉 Queue is clear${skipped ? ' – only excluded apps left' : ' – nothing unassigned'}.</div>`) +
+        : `<div class="empty">🎉 Queue is clear${skipped ? ' – only excluded tickets left' : ' – nothing unassigned'}.</div>`) +
       renderSkipped();
     const ss = $('#skipSec');
     if (ss) ss.addEventListener('toggle', () => { SKIP_OPEN = ss.open; });
@@ -1255,8 +1322,36 @@
   }
 
   /* ── Actions ── */
+  /* KPI: incidents must land in Work in Progress. The state can only be set while the ticket is yours,
+     so the order is: assign to me → set WIP → re-assign to the pick. SC Tasks: just set Assigned to. */
+  const WIP = { incident: '9' };
+  const howNote = (list) => list.some(x => WIP[x.tbl] && String(v(x.t.state)) !== WIP[x.tbl])
+    ? 'Incidents: assigned to you → set to Work in Progress → re-assigned to the pick. No work notes.'
+    : 'Only "Assigned to" is changed – no work notes.';
+
   async function assignOne(x, uid) {
-    await patchRecord(x.tbl, v(x.t.sys_id), { assigned_to: uid });   // assignment only – never writes work notes
+    const id = v(x.t.sys_id), wip = WIP[x.tbl];
+    x.warn = '';
+    if (!wip || String(v(x.t.state)) === wip) {
+      await patchRecord(x.tbl, id, { assigned_to: uid });
+    } else {
+      const me = await ensureUid();
+      let step = 'assigning it to you';
+      try {
+        await patchRecord(x.tbl, id, { assigned_to: me });
+        step = 'setting Work in Progress';
+        await patchRecord(x.tbl, id, { state: wip });
+        if (uid !== me) {
+          step = `re-assigning it to ${name(uid)}`;
+          const r = await patchRecord(x.tbl, id, { assigned_to: uid });
+          const st = String((r && r.result && r.result.state) || '');
+          if (st && st !== wip) x.warn = `State is ${st}, not Work in Progress, after the hand-over – a ServiceNow rule may have reset it.`;
+        }
+      } catch (e) {
+        throw new Error(`Failed while ${step}: ${e.message}` +
+          (step === 'assigning it to you' ? '' : ' – ⚠️ the ticket is currently assigned to YOU, finish it in the form'));
+      }
+    }
     x.done = name(uid);
     x.err = '';
     const l = loadOf(uid);
@@ -1281,11 +1376,14 @@
 
     if (ex) {
       const x = TR[+ex.dataset.exclude];
-      const nm = appNameOf(x);
-      if (!nm) return;
-      const same = TR.filter(y => !y.done && !y.ex && appNamesOf(y).includes(norm(nm))).length;
-      if (!confirm(`🚫 Stop triaging "${nm}"?\n\n${same} ticket(s) in the current queue will move to 🙈 Skipped.\nUndo any time with "↩ Triage again" or in ⚙️.`)) return;
-      saveEx([...exRules(), nm]);
+      const guess = appNameOf(x) || `desc:*${String(d(x.t.short_description)).split(/\s+/).slice(0, 6).join(' ')}*`;
+      const raw = (prompt('🚫 Exclude rule – edit if needed\n(* = wildcard · desc: = match short description)', guess) || '').trim();
+      if (!raw) return;
+      const r = ruleObj(raw);
+      if (!r.ok) { alert('That rule would hide everything 🙈'); return; }
+      const same = TR.filter(y => !y.done && !y.ex && ruleHits(r, y)).length;
+      if (!confirm(`🚫 Exclude "${raw}"?\n\n${same} ticket(s) in the current queue will move to 🙈 Skipped.\nUndo any time with "↩ Triage again" or in ⚙️.`)) return;
+      saveEx([...exRules(), raw]);
       applyEx();
       return;
     }
@@ -1298,7 +1396,8 @@
     if (a && !a.disabled) {
       const x = TR[+a.dataset.assign];
       if (!x.pick) return;
-      if (!confirm(`Assign ${d(x.t.number)} to ${name(x.pick)}?\n\nWhy: ${reason(x)}\n\n(Only "Assigned to" is changed – no work note.)`)) return;
+      const awayLine = isAway(x.pick) ? `\n\n🏖️ Heads-up: ${name(x.pick)} is ${awayTxt(x.pick)}.` : '';
+      if (!confirm(`Assign ${d(x.t.number)} to ${name(x.pick)}?\n\nWhy: ${reason(x)}${awayLine}\n\n${howNote([x])}`)) return;
       a.disabled = true;
       try { await assignOne(x, x.pick); } catch (err) { x.err = err.message; }
       plan();
@@ -1319,12 +1418,34 @@
     }
   });
 
+  /* 🏖️ quick toggle from the Team workload list */
+  $('#wlList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-away]'); if (!b) return;
+    const id = b.dataset.away, u = USERS.get(id) || {};
+    if (isAway(id)) {
+      if (!confirm(`Mark ${name(id)} as back?`)) return;
+      saveAway(awayRules().filter(l => { const a = parseAway(l); return !(a.ok && idOf(a.p) === id); }));
+    } else {
+      const key = u.email || u.name;
+      if (!key) { alert('Can\'t identify this user – add them in ⚙️ instead.'); return; }
+      const until = prompt(`🏖️ ${name(id)} is away until (YYYY-MM-DD, inclusive)\nLeave blank = until you mark them back`, '');
+      if (until === null) return;
+      const tt = until.trim();
+      if (tt && !/^\d{4}-\d{2}-\d{2}$/.test(tt)) { alert('Please use YYYY-MM-DD 📅'); return; }
+      if (tt && tt < today()) { alert('That date is already in the past 📅'); return; }
+      saveAway([...awayRules(), tt ? `${key} | ${tt}` : key]);
+    }
+    compileAway();
+    plan();
+    renderTriage();
+  });
+
   $('#trApply').addEventListener('click', async () => {
     const list = visible().filter(({ x }) => !x.done && x.pick && x.sel !== false).map(({ x }) => x);
     if (!list.length) return;
-    const summary = list.slice(0, 25).map(x => `${d(x.t.number)} → ${name(x.pick)}`).join('\n') +
+    const summary = list.slice(0, 25).map(x => `${d(x.t.number)} → ${name(x.pick)}${isAway(x.pick) ? ' 🏖️' : ''}`).join('\n') +
       (list.length > 25 ? `\n…and ${list.length - 25} more` : '');
-    if (!confirm(`Assign ${list.length} ticket(s)?\n\n${summary}\n\n(Only "Assigned to" is changed – no work notes.)`)) return;
+    if (!confirm(`Assign ${list.length} ticket(s)?\n\n${summary}\n\n${howNote(list)}`)) return;
     const btn = $('#trApply');
     btn.disabled = true;
     $('#trLog').innerHTML = '';
@@ -1332,7 +1453,7 @@
     const jobs = list.map(x => ({ x, uid: x.pick }));   // freeze picks before loads change
     let ok = 0;
     for (const { x, uid } of jobs) {
-      try { await assignOne(x, uid); ok++; log(`✅ <b>${esc(d(x.t.number))}</b> → ${esc(name(uid))}`); }
+      try { await assignOne(x, uid); ok++; log(`✅ <b>${esc(d(x.t.number))}</b> → ${esc(name(uid))}${x.warn ? ' ⚠️ ' + esc(x.warn) : ''}`); }
       catch (err) { x.err = err.message; log(`❌ <b>${esc(d(x.t.number))}</b> — ${esc(err.message)}`); }
     }
     log(`${ok === jobs.length ? '🏁' : '⚠️'} <b>Done</b> — ${ok}/${jobs.length} assigned`);
