@@ -1,14 +1,14 @@
 /*!
- * SNU – ServiceNow Analyst Utility v1.5.0
+ * SNU – ServiceNow Analyst Utility v1.6.0
  * Tabs: 📊 My Tickets · ⏱️ SLA · ⚡ Bulk · 🔍 Triage (workload-balanced assignee recommendations,
- *       app/ticket exclusions, 🏖️ away list, incidents handed over in Work in Progress)
+ *       app/ticket exclusions, 🏖️ away list with quick presets, incidents handed over in Work in Progress)
  * On ServiceNow → panel. On a SharePoint list page → bridge (reads list, hands it to the panel).
  * Triage never writes work notes.
  * Contains NO instance URLs, group names, app names, people or data – those are stored in your browser via ⚙️.
  */
 (() => {
   'use strict';
-  const VERSION = '1.5.0';
+  const VERSION = '1.6.0';
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -198,10 +198,11 @@
     const ms = t - Date.now();
     return ms >= 0 ? 'due in ' + fmtDur(ms) : 'overdue ' + fmtDur(ms);
   };
-  const today = () => {
-    const t = new Date();
-    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
-  };
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const isoOf = (t) => `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`;
+  const today = () => isoOf(new Date());
+  const plusDays = (n) => { const t = new Date(); t.setHours(12, 0, 0, 0); t.setDate(t.getDate() + n); return isoOf(t); };
+  const fmtDay = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 
   /* ───────────── Styles ───────────── */
   const CSS = `
@@ -242,6 +243,7 @@
     color:#e6e8f2;border-radius:10px;padding:9px 11px;font-size:13px;outline:none;transition:.15s}
   input:focus,textarea:focus,select:focus{border-color:#6d5dfc;box-shadow:0 0 0 3px rgba(109,93,252,.25)}
   input[type=checkbox]{width:16px;height:16px;padding:0;accent-color:#6d5dfc;cursor:pointer;flex:none}
+  input[type=date]{color-scheme:dark;flex:1;padding:6px 10px;cursor:pointer}
   select option,select optgroup{background:#151a2e}
   select optgroup{color:#9aa0b8}
   textarea{min-height:66px;resize:vertical}
@@ -315,7 +317,7 @@
   .lnk{color:#8ab4ff;text-decoration:none}.lnk:hover{text-decoration:underline}
   .sec{margin-top:8px;padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
   .sec>summary{cursor:pointer;font-weight:700;color:#c9cde0;outline:none}
-  #wlList{max-height:220px;overflow:auto;margin-top:4px}
+  #wlList{max-height:320px;overflow:auto;margin-top:4px}
   .wl{display:grid;grid-template-columns:22px 150px 1fr 56px;gap:8px;align-items:center;padding:3px 0;font-size:12px}
   .wln{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e6e8f2}
   .wl.away .wln{color:#7d84a3;font-style:italic}
@@ -325,6 +327,12 @@
   .wlbar i{display:block;height:100%}
   .wlbar .a{background:#ff8fa3}.wlbar .b{background:#8ab4ff}.wlbar .c{background:#6d5dfc}
   .wlc{text-align:right;color:#9aa0b8}.wlc b{color:#b4a9ff}
+  .awpop{margin:6px 0 8px;padding:10px 12px;border-radius:10px;background:rgba(0,194,255,.06);border:1px solid rgba(0,194,255,.25)}
+  .awtitle{font-weight:700;font-size:12px;color:#e6e8f2}
+  .awgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+  .awgrid .btn{display:flex;flex-direction:column;align-items:flex-start;white-space:normal;text-align:left;padding:7px 9px}
+  .awgrid .btn.cur{border-color:#00c2ff;background:rgba(0,194,255,.14)}
+  .awgrid small{color:#9aa0b8;font-weight:500;font-size:10.5px;margin-top:2px}
   .appd{margin-top:8px}
   .appd>summary{cursor:pointer;padding:7px 10px;border-radius:10px;background:rgba(109,93,252,.08);
     border:1px solid rgba(109,93,252,.25);font-size:12px;outline:none}
@@ -424,10 +432,10 @@
           <div class="hint">Matched against the SharePoint app, Business Application, Impacted Applications, Catalog item, CI, Service and Service offering.
             Prefix with <b>desc:</b> to match the short description instead, e.g. <b>desc:*APS group addition*</b>.
             Case and punctuation are ignored. Excluded tickets move to the 🙈 Skipped section.</div>
-          <div class="lbl">🏖️ Away list – one per line: name or email | until YYYY-MM-DD</div>
+          <div class="lbl">🏖️ Away list – one per line: name or email | last day away YYYY-MM-DD</div>
           <textarea id="cfgAway" style="min-height:72px" placeholder="jane.doe@example.com | 2026-12-31&#10;John Smith"></textarea>
           <div class="hint">Away people are never auto-recommended (you can still pick them manually). No date = away until you remove the line.
-            Expired lines are dropped on save. Quicker: click 🏖️ next to a name in Team workload.</div>
+            Expired lines are dropped on save. Quicker: click 🏖️ next to a name in Team workload or on a recommendation.</div>
           <label class="selall" style="margin-top:12px"><input type="checkbox" id="cfgFb"> No app support team available? Recommend the least-loaded group member</label>
           <button class="btn primary wide" id="cfgSave">💾 Save settings</button>
         </div>
@@ -794,7 +802,7 @@
   const loadQuery = (tbl) => QUEUES[tbl].load(wlGroups().join(','));
 
   let APPS = [], APPS_N = [], APPS_TS = 0;
-  let TR = [], TR_ERR = [], TR_LOADED = false, TR_FILTER = 'all', SKIP_OPEN = false;
+  let TR = [], TR_ERR = [], TR_LOADED = false, TR_FILTER = 'all', SKIP_OPEN = false, AW_OPEN = '';
   let LOAD = new Map(), PLANNED = new Map();
   const USERS = new Map(), MEMBERS = new Map(), BYMAIL = new Map(), BYNAME = new Map();
 
@@ -847,8 +855,8 @@
   }
   compileEx();
 
-  /* ── 🏖️ Away list (stored in this browser only): "name or email | YYYY-MM-DD" ── */
-  let AWAY = new Map();   // sys_id → until ('' = until removed)
+  /* ── 🏖️ Away list (stored in this browser only): "name or email | last day away YYYY-MM-DD" ── */
+  let AWAY = new Map();   // sys_id → last day away ('' = until removed)
   const awayRules = () => lsJson(K.away);
   const parseAway = (line) => {
     const [who = '', until = ''] = String(line).split('|').map(s => s.trim());
@@ -868,7 +876,70 @@
     return missing;
   }
   const isAway = (id) => AWAY.has(id);
-  const awayTxt = (id) => { const u = AWAY.get(id); return u ? `away until ${u}` : 'away'; };
+  const awayTxt = (id) => { const u = AWAY.get(id); return u ? `away until ${fmtDay(u)}` : 'away'; };
+
+  /* Quick presets – "until" is the LAST day away (inclusive). Duplicate dates (e.g. on Fridays) are dropped. */
+  function awayPresets() {
+    const dow = new Date().getDay();                  // 0 Sun … 6 Sat
+    const toFri = (5 - dow + 7) % 7;                  // days until this (or next) Friday
+    const nextWork = dow === 5 ? 3 : dow === 6 ? 2 : 1;
+    const list = [
+      { label: 'Today only', until: plusDays(0) },
+      { label: 'Today + next workday', until: plusDays(nextWork) },
+      { label: 'Rest of this week', until: plusDays(toFri) },
+      { label: 'Through next week', until: plusDays(toFri + 7) },
+      { label: '2 weeks', until: plusDays(13) },
+      { label: 'Until I mark back', until: '' }
+    ];
+    const seen = new Set();
+    return list.filter(p => !seen.has(p.until) && seen.add(p.until));
+  }
+
+  function awayPop(id) {
+    const cur = isAway(id) ? AWAY.get(id) : null;
+    return `<div class="awpop">
+      <div class="awtitle">🏖️ ${esc(name(id))} is away… <span class="hint">${cur === null ? '(last day away, inclusive)' : '· currently ' + esc(awayTxt(id))}</span></div>
+      <div class="awgrid">${awayPresets().map(p => `
+        <button class="btn sm${cur === p.until ? ' cur' : ''}" data-awset="${esc(id)}" data-until="${p.until}">${esc(p.label)}
+          <small>${p.until ? 'back after ' + esc(fmtDay(p.until)) : 'no end date'}</small></button>`).join('')}</div>
+      <div class="toolbar" style="margin:8px 0 0">
+        <span class="hint" style="margin:0">📅 Other date:</span>
+        <input type="date" class="awdate" data-id="${esc(id)}" min="${today()}" value="${esc(cur || '')}">
+        ${cur !== null ? `<button class="btn sm" data-awback="${esc(id)}">✅ Back now</button>` : ''}
+        <button class="btn sm" data-awclose="1" title="Close">✕</button>
+      </div>
+    </div>`;
+  }
+
+  function setAway(id, until) {            // until: 'YYYY-MM-DD' | '' (no end) | null (back)
+    const u = USERS.get(id) || {}, key = u.email || u.name;
+    if (!key) { alert('Can\'t identify this user – add them in ⚙️ instead.'); return false; }
+    const rest = awayRules().filter(l => { const a = parseAway(l); return !(a.ok && idOf(a.p) === id); });
+    saveAway(until === null ? rest : [...rest, until ? `${key} | ${until}` : key]);
+    return true;
+  }
+  const refreshAway = () => { compileAway(); plan(); renderTriage(); };
+
+  function onAwayClick(e) {
+    const o = e.target.closest('[data-awopen]'), s = e.target.closest('[data-awset]'),
+          b = e.target.closest('[data-awback]'), c = e.target.closest('[data-awclose]');
+    if (!o && !s && !b && !c) return false;
+    if (o) AW_OPEN = AW_OPEN === o.dataset.awopen ? '' : o.dataset.awopen;
+    if (c) AW_OPEN = '';
+    if (s && setAway(s.dataset.awset, s.dataset.until || '')) AW_OPEN = '';
+    if (b && setAway(b.dataset.awback, null)) AW_OPEN = '';
+    refreshAway();
+    return true;
+  }
+  function onAwayChange(e) {
+    const i = e.target.closest('.awdate');
+    if (!i) return false;
+    if (!i.value) return true;
+    if (i.value < today()) { alert('That date is already in the past 📅'); return true; }
+    if (setAway(i.dataset.id, i.value)) AW_OPEN = '';
+    refreshAway();
+    return true;
+  }
 
   /* ── App catalog cache ── */
   function setApps(apps, ts) {
@@ -1115,6 +1186,7 @@
   /* ── Load everything ── */
   async function loadTriage() {
     TR_LOADED = true;
+    AW_OPEN = '';
     compileEx();
     $('#trLinks').innerHTML = '';
     if (!trGroups().length) {
@@ -1185,11 +1257,11 @@
     $('#wlSum').textContent = rows.length ? `· ${rows.length} people${awayN ? ` · 🏖️ ${awayN} away` : ''}` : '';
     $('#wlList').innerHTML = rows.length ? rows.map(r => `
       <div class="wl${r.a ? ' away' : ''}" title="${esc(name(r.id))}: ${r.l.inc} INC · ${r.l.sc} SCTASK${r.p ? ` · +${r.p} planned` : ''}${r.a ? ' · ' + esc(awayTxt(r.id)) : ''}">
-        <button class="awb${r.a ? ' on' : ''}" data-away="${esc(r.id)}" title="${r.a ? esc(awayTxt(r.id)) + ' – click to mark back' : 'Mark as away'}">🏖️</button>
-        <span class="wln">${esc(name(r.id))}${r.a && AWAY.get(r.id) ? ` <span class="hint">→ ${esc(AWAY.get(r.id))}</span>` : ''}</span>
+        <button class="awb${r.a ? ' on' : ''}" data-awopen="wl|${esc(r.id)}" title="${r.a ? esc(awayTxt(r.id)) + ' – click to change / mark back' : 'Mark as away'}">🏖️</button>
+        <span class="wln">${esc(name(r.id))}${r.a && AWAY.get(r.id) ? ` <span class="hint">→ ${esc(fmtDay(AWAY.get(r.id)))}</span>` : ''}</span>
         <div class="wlbar"><i class="a" style="width:${pct(r.l.inc)}"></i><i class="b" style="width:${pct(r.l.sc)}"></i><i class="c" style="width:${pct(r.p)}"></i></div>
         <span class="wlc">${r.l.inc + r.l.sc}${r.p ? ` <b>+${r.p}</b>` : ''}</span>
-      </div>`).join('') : '<div class="hint">No team members loaded yet.</div>';
+      </div>${AW_OPEN === 'wl|' + r.id ? awayPop(r.id) : ''}`).join('') : '<div class="hint">No team members loaded yet.</div>';
   }
 
   function trCard(x, i) {
@@ -1243,6 +1315,7 @@
       : `<div class="nomatch">🤔 No app match${APPS.length ? '' : ' – sync the app list (🔄) for team-based picks'}
            <button class="btn" data-exclude="${i}" title="Skip tickets like this">🚫 Exclude</button></div>`;
 
+    const awKey = x.pick ? `c${i}|${x.pick}` : '';
     return `<div class="card">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
         <div class="tline">
@@ -1264,8 +1337,10 @@
           ${select}
           <button class="btn sm primary" data-assign="${i}" ${x.pick ? '' : 'disabled'}>✅ Assign</button>
           <button class="btn sm" data-take="${i}" title="Assign to me">🙋 Me</button>
+          ${x.pick ? `<button class="btn sm" data-awopen="${esc(awKey)}" title="${esc(name(x.pick))} is out? Mark away">🏖️</button>` : ''}
           <button class="btn sm" data-exclude="${i}" title="Exclude ${appNm ? '&quot;' + esc(appNm) + '&quot;' : 'tickets like this'}">🚫</button>
         </div>
+        ${awKey && AW_OPEN === awKey ? awayPop(x.pick) : ''}
         <div class="hint">${x.pick ? '💡 ' + esc(reason(x)) : 'No recommendation – pick someone manually.'}</div>
         ${warns}
       </div>
@@ -1359,11 +1434,13 @@
   }
 
   $('#trList').addEventListener('change', (e) => {
+    if (onAwayChange(e)) return;
     const s = e.target.closest('.pick'), c = e.target.closest('.trck');
     if (s) {
       const x = TR[+s.dataset.i];
       x.pick = s.value;
       x.manual = true;
+      AW_OPEN = '';
       plan();
       renderTriage();
     }
@@ -1371,6 +1448,7 @@
   });
 
   $('#trList').addEventListener('click', async (e) => {
+    if (onAwayClick(e)) return;
     const a = e.target.closest('[data-assign]'), tk = e.target.closest('[data-take]');
     const ex = e.target.closest('[data-exclude]'), inc = e.target.closest('[data-include]');
 
@@ -1418,27 +1496,9 @@
     }
   });
 
-  /* 🏖️ quick toggle from the Team workload list */
-  $('#wlList').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-away]'); if (!b) return;
-    const id = b.dataset.away, u = USERS.get(id) || {};
-    if (isAway(id)) {
-      if (!confirm(`Mark ${name(id)} as back?`)) return;
-      saveAway(awayRules().filter(l => { const a = parseAway(l); return !(a.ok && idOf(a.p) === id); }));
-    } else {
-      const key = u.email || u.name;
-      if (!key) { alert('Can\'t identify this user – add them in ⚙️ instead.'); return; }
-      const until = prompt(`🏖️ ${name(id)} is away until (YYYY-MM-DD, inclusive)\nLeave blank = until you mark them back`, '');
-      if (until === null) return;
-      const tt = until.trim();
-      if (tt && !/^\d{4}-\d{2}-\d{2}$/.test(tt)) { alert('Please use YYYY-MM-DD 📅'); return; }
-      if (tt && tt < today()) { alert('That date is already in the past 📅'); return; }
-      saveAway([...awayRules(), tt ? `${key} | ${tt}` : key]);
-    }
-    compileAway();
-    plan();
-    renderTriage();
-  });
+  /* 🏖️ quick presets from the Team workload list */
+  $('#wlList').addEventListener('click', onAwayClick);
+  $('#wlList').addEventListener('change', onAwayChange);
 
   $('#trApply').addEventListener('click', async () => {
     const list = visible().filter(({ x }) => !x.done && x.pick && x.sel !== false).map(({ x }) => x);
